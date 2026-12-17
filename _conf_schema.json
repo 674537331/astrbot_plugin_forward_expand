@@ -1,0 +1,82 @@
+{
+  "max_depth": {
+    "type": "int",
+    "description": "转发深度上限（最外层为 1）",
+    "default": 6,
+    "slider": {
+      "min": 1,
+      "max": 10,
+      "step": 1
+    }
+  },
+  "max_fetch": {
+    "type": "int",
+    "description": "每条消息的 OneBot 调用上限（含参数重试）",
+    "default": 20,
+    "slider": {
+      "min": 1,
+      "max": 50,
+      "step": 1
+    }
+  },
+  "max_nodes": {
+    "type": "int",
+    "description": "每条消息最多读取的聊天节点数",
+    "default": 100,
+    "slider": {
+      "min": 1,
+      "max": 500,
+      "step": 1
+    }
+  },
+  "max_chars": {
+    "type": "int",
+    "description": "展开正文字符上限（不含提示和边界标记）",
+    "default": 4000,
+    "slider": {
+      "min": 100,
+      "max": 20000,
+      "step": 1
+    }
+  },
+  "max_images": {
+    "type": "int",
+    "description": "最多追加图片数（0 禁止追加）",
+    "default": 5,
+    "slider": {
+      "min": 0,
+      "max": 20,
+      "step": 1
+    }
+  },
+  "request_timeout": {
+    "type": "int",
+    "description": "单次 OneBot 请求超时（秒）",
+    "default": 5,
+    "slider": {
+      "min": 1,
+      "max": 15,
+      "step": 1
+    }
+  },
+  "total_timeout": {
+    "type": "int",
+    "description": "整条消息展开超时（秒）",
+    "default": 15,
+    "slider": {
+      "min": 1,
+      "max": 60,
+      "step": 1
+    }
+  },
+  "cache_ttl": {
+    "type": "int",
+    "description": "同会话展开缓存有效期（秒，0 关闭）",
+    "default": 600,
+    "slider": {
+      "min": 0,
+      "max": 3600,
+      "step": 1
+    }
+  }
+}

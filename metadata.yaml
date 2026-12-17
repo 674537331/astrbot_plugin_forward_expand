@@ -12,13 +12,13 @@ desc: |-
   消息连一句"看不到"都不会回。
 
   本插件以高优先级消息处理器运行，调用 OneBot 的 `get_forward_msg` 把内容摊平成
-  「昵称: 内容」写回 `event.message_str`，既让转发内容可被阅读、总结和追问，也让
+  「昵称: 内容」写回 `event.message_str` 和消息链的 Plain 组件，既让转发内容可被阅读、总结和追问，也让
   这类消息重新进入正常的回复流程。
 
   转发里的图片会被追加到消息链，由框架下载后作为真实图片送进模型——否则模型只
   看到 `[图片]` 占位符，知道自己收到了图却不知道画的是什么。
 short_desc: 让模型能读到合并转发的聊天记录，而不是只看到 [转发消息]。
-version: "1.1.0"
+version: "1.2.0"
 author: Coe
 repo: https://github.com/Siq5005/astrbot_plugin_forward_expand
 support_platforms:

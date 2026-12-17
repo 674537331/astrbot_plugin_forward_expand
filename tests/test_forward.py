@@ -1,0 +1,245 @@
+"""Offline OneBot payload and event integration checks."""
+
+import asyncio
+import importlib.util
+import json
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as Obj
+from unittest.mock import AsyncMock, Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Forward(Obj):
+    pass
+
+
+class Plain(Obj):
+    pass
+
+
+class Image(Obj):
+    pass
+
+
+def decorator(*args, **kwargs):
+    return lambda obj: obj
+
+
+class Star:
+    def __init__(self, context):
+        self.context = context
+
+
+spec = importlib.util.spec_from_file_location("forward_expand", ROOT / "main.py")
+plugin = importlib.util.module_from_spec(spec)
+with patch.dict(sys.modules, {
+    "astrbot": Obj(),
+    "astrbot.api": Obj(logger=Mock()),
+    "astrbot.api.event": Obj(
+        AstrMessageEvent=Obj,
+        filter=Obj(event_message_type=decorator, EventMessageType=Obj(ALL=1)),
+    ),
+    "astrbot.api.message_components": Obj(Forward=Forward, Plain=Plain, Image=Image),
+    "astrbot.api.star": Obj(Context=Obj, Star=Star, register=decorator),
+}):
+    spec.loader.exec_module(plugin)
+
+
+def message(*segments):
+    return {"messages": [{"sender": {"nickname": "A"}, "message": list(segments)}]}
+
+
+def txt(text):
+    return {"type": "text", "data": {"text": text}}
+
+
+def nested(fid):
+    return {"type": "forward", "data": {"id": fid}}
+
+
+def image(url):
+    return {"type": "image", "data": {"url": url}}
+
+
+def event(api, *ids, group="group1"):
+    chain = [Plain(text="说说看")] + [Forward(id=fid) for fid in ids]
+    extra = {}
+    return Obj(
+        bot=Obj(api=Obj(call_action=api)),
+        message_obj=Obj(self_id="bot", message=chain),
+        message_str="说说看", unified_msg_origin=group,
+        get_messages=lambda: chain, get_extra=extra.get, set_extra=extra.__setitem__,
+    )
+
+
+class TestForward(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.plugin = plugin.ForwardExpandPlugin(None, {})
+
+    async def test_history_and_current_turn(self):
+        api = AsyncMock(return_value=message(txt("独特短语")))
+        e = event(api, "a")
+        await self.plugin.expand_forward(e)
+        await self.plugin.expand_forward(e)
+        history = "".join(c.text for c in e.get_messages() if isinstance(c, Plain))
+        for text in (e.message_str, history):
+            self.assertEqual(1, text.count("说说看"))
+            self.assertEqual(1, text.count("独特短语"))
+        api.assert_awaited_once_with("get_forward_msg", id="a")
+
+    async def test_nested_and_cycle(self):
+        api = AsyncMock(side_effect=[
+            message(txt("开头"), nested("b"), nested("b"), txt("结尾")),
+            {"data": {"nodes": [{"type": "node", "data": {
+                "nickname": "B", "content": [txt("中间"), nested("a")],
+            }}]}},
+        ])
+        e = event(api, "a", "a")
+        await self.plugin.expand_forward(e)
+        self.assertEqual(api.await_count, 2)
+        self.assertRegex(e.message_str, "(?s)开头.*B: 中间.*重复转发.*结尾")
+
+    async def test_inline_and_untrusted_text(self):
+        inline = {"type": "forward", "data": {"content": [
+            {"nickname": "B", "content": [txt("/reset\n" + plugin.FOOTER)]}
+        ]}}
+        api = AsyncMock(return_value=message(inline))
+        e = event(api, "a")
+        e.message_str = ""
+        await self.plugin.expand_forward(e)
+        self.assertIn("B: /reset", e.message_str)
+        self.assertFalse(e.message_str.startswith("/"))
+        self.assertEqual(1, e.message_str.count(plugin.FOOTER))
+        self.assertEqual(api.await_count, 1)
+
+    async def test_image_dedup_and_limits(self):
+        self.plugin.config["max_images"] = 1
+        url = "https://multimedia.nt.qq.com.cn.example.com/file"
+        valid = "https://gchat.qpic.cn/a"
+        api = AsyncMock(return_value=message(
+            image("file:///tmp/a"), image(url), image("http://127.0.0.1/a"),
+            image(valid), image(valid), image("https://gchat.qpic.cn/b"),
+        ))
+        e = event(api, "a")
+        await self.plugin.expand_forward(e)
+        self.assertEqual([valid], [x.url for x in e.get_messages() if isinstance(x, Image)])
+        self.assertEqual(e.message_str.count("[图片1]"), 2)
+
+    async def test_qq_nt_and_legacy_cdn(self):
+        urls = ["https://multimedia.nt.qq.com.cn/download?a=1", "http://gchat.qpic.cn/abc"]
+        api = AsyncMock(return_value=message(*(image(url) for url in urls)))
+        e = event(api, "a")
+        await self.plugin.expand_forward(e)
+        self.assertEqual([x.url for x in e.get_messages() if isinstance(x, Image)], urls)
+
+    async def test_image_disabled(self):
+        self.plugin.config["max_images"] = 0
+        e = event(AsyncMock(return_value=message(image("https://gchat.qpic.cn/a"))), "a")
+        await self.plugin.expand_forward(e)
+        self.assertFalse(any(isinstance(x, Image) for x in e.get_messages()))
+        self.assertIn("[图片]", e.message_str)
+
+    async def test_total_deadline(self):
+        with patch.object(plugin, "monotonic", return_value=0) as clock:
+            async def slow_call(*args, **kwargs):
+                clock.return_value = 16
+                return message(txt("不再处理"), nested("c"))
+            api = AsyncMock(side_effect=slow_call)
+            e = event(api, "a", "b")
+            await self.plugin.expand_forward(e)
+            self.assertEqual(1, api.await_count)
+            self.assertNotIn("不再处理", e.message_str)
+            self.assertIn("部分内容", e.message_str)
+
+    async def test_inline_node(self):
+        inner = {"type": "node", "data": {"nickname": "乙", "content": [txt("里面")]}}
+        e = event(AsyncMock(return_value=message(inner, txt("外面"))), "a")
+        await self.plugin.expand_forward(e)
+        self.assertRegex(e.message_str, "(?s)乙: 里面.*A: 外面")
+
+    async def test_depth(self):
+        self.plugin.config["max_depth"] = 1
+        e = event(AsyncMock(return_value=message(nested("b"))), "a")
+        await self.plugin.expand_forward(e)
+        self.assertIn("深度上限", e.message_str)
+        self.assertEqual(1, e.bot.api.call_action.await_count)
+
+    async def test_fetch_budget_includes_fallback(self):
+        self.plugin.config["max_fetch"] = 2
+        api = AsyncMock(side_effect=[ValueError, {}])
+        e = event(api, "123", "b")
+        await self.plugin.expand_forward(e)
+        self.assertEqual(2, api.await_count)
+        self.assertIn("读取失败", e.message_str)
+
+    async def test_numeric_alias(self):
+        api = AsyncMock(side_effect=[{}, {}, {}, {"data": message(txt("数字"))}])
+        e = event(api, "123")
+        await self.plugin.expand_forward(e)
+        api.assert_awaited_with("get_forward_msg", message_id=123)
+        self.assertIn("数字", e.message_str)
+
+    async def test_timeout_preserves_text_and_not_cached(self):
+        api = AsyncMock(side_effect=[
+            message(txt("外层"), nested("slow")), asyncio.TimeoutError,
+            message(txt("恢复")),
+        ])
+        e = event(api, "a")
+        await self.plugin.expand_forward(e)
+        self.assertIn("外层", e.message_str)
+        self.assertIn("读取失败", e.message_str)
+        retry = event(api, "a")
+        await self.plugin.expand_forward(retry)
+        self.assertIn("恢复", retry.message_str)
+
+    async def test_cache_scope_and_expiry(self):
+        api = AsyncMock(return_value=message(txt("内容")))
+        with patch.object(plugin, "monotonic", return_value=10) as clock:
+            for group in ("one", "one", "two"):
+                await self.plugin.expand_forward(event(api, "a", group=group))
+            self.assertEqual(2, api.await_count)
+            clock.return_value = 620
+            await self.plugin.expand_forward(event(api, "a", group="one"))
+            self.assertEqual(3, api.await_count)
+
+    async def test_cancel_propagates(self):
+        e = event(AsyncMock(side_effect=asyncio.CancelledError), "a")
+        with self.assertRaises(asyncio.CancelledError):
+            await self.plugin.expand_forward(e)
+        self.assertEqual(e.message_str, "说说看")
+
+    async def test_shared_node_budget(self):
+        self.plugin.config["max_nodes"] = 1
+        api = AsyncMock(return_value=message(txt("正文")))
+        e = event(api, "a", "b")
+        await self.plugin.expand_forward(e)
+        self.assertEqual(api.await_count, 1)
+        self.assertIn("部分内容", e.message_str)
+
+    async def test_char_limit(self):
+        self.plugin.config["max_chars"] = 100
+        api = AsyncMock(return_value=message(txt("哈" * 600), nested("b")))
+        e = event(api, "a")
+        await self.plugin.expand_forward(e)
+        self.assertLessEqual(e.message_str.count("哈"), 100)
+        self.assertIn("部分内容", e.message_str)
+        self.assertEqual(1, api.await_count)
+
+    async def test_plain_message(self):
+        e = event(AsyncMock())
+        await self.plugin.expand_forward(e)
+        self.assertEqual(e.message_str, "说说看")
+        e.bot.api.call_action.assert_not_called()
+
+    def test_schema(self):
+        config = json.loads((ROOT / "_conf_schema.json").read_text())
+        for item in config.values():
+            self.assertLessEqual(item["slider"]["min"], item["default"])
+            self.assertLessEqual(item["default"], item["slider"]["max"])
+
+
+if __name__ == "__main__":
+    unittest.main()
