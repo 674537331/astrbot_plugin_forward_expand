@@ -98,7 +98,7 @@ def _json_card(item):
             parsed = json.loads(raw)
             if isinstance(parsed, dict):
                 card = parsed
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             card = None
     if not isinstance(card, dict):
         return "[分享卡片]"
@@ -186,7 +186,13 @@ class Expansion:
         self.max_images = _number(config, "max_images", 5, 0, 20)
         self.skip_stickers = _flag(config, "skip_stickers", True)
         self.timeout = _number(config, "request_timeout", 5, 1, 15)
-        self.deadline = monotonic() + _number(config, "total_timeout", 15, 1, 60)
+        total_timeout = _number(config, "total_timeout", 15, 1, 60)
+        self.deadline = monotonic() + total_timeout
+        # Snapshot normalized limits before the per-event budgets are consumed.
+        self.cache_settings = (
+            self.max_depth, self.calls_left, self.max_nodes, self.chars_left,
+            self.max_images, self.skip_stickers, self.timeout, total_timeout,
+        )
         self.seen = set()
         self.images = []
         self.parts = []
@@ -370,7 +376,7 @@ class Expansion:
     "astrbot_plugin_forward_expand",
     "Coe",
     "把直接发送的合并转发消息展开成文本喂给模型",
-    "1.3.0",
+    "1.3.1",
 )
 class ForwardExpandPlugin(Star):
     def __init__(self, context: Context, config=None) -> None:
@@ -381,12 +387,13 @@ class ForwardExpandPlugin(Star):
     async def _expand(self, event, ids):
         ttl = _number(self.config, "cache_ttl", 600, 0, 3600)
         origin = getattr(event, "unified_msg_origin", "")
+        state = Expansion(getattr(getattr(event, "bot", None), "api", None), self.config)
         key = (
             origin,
             getattr(event.message_obj, "self_id", None),
             ids,
-            _flag(self.config, "skip_stickers", True),
-            _number(self.config, "max_images", 5, 0, 20),
+            state.cache_settings,
+            ttl,
         )
         if ttl and origin and key in self._cache:
             expires, text, urls = self._cache.pop(key)
@@ -394,7 +401,6 @@ class ForwardExpandPlugin(Star):
                 self._cache[key] = (expires, text, urls)
                 return text, urls
 
-        state = Expansion(getattr(getattr(event, "bot", None), "api", None), self.config)
         for fid in ids:
             if state.exhausted():
                 break
