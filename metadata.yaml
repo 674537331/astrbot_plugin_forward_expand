@@ -18,7 +18,7 @@ desc: |-
   转发里的图片会被追加到消息链，由框架下载后作为真实图片送进模型——否则模型只
   看到 `[图片]` 占位符，知道自己收到了图却不知道画的是什么。
 short_desc: 让模型能读到合并转发的聊天记录，而不是只看到 [转发消息]。
-version: "1.2.0"
+version: "1.3.0"
 author: Coe
 repo: https://github.com/674537331/astrbot_plugin_forward_expand
 support_platforms:

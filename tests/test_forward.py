@@ -234,11 +234,83 @@ class TestForward(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(e.message_str, "说说看")
         e.bot.api.call_action.assert_not_called()
 
+    async def test_group_only_filter(self):
+        self.plugin.config["group_only"] = True
+        api = AsyncMock(return_value=message(txt("群里可见")))
+        private_e = event(api, "a", group="default:FriendMessage:10001")
+        private_e.get_message_type = lambda: Obj(name="FRIEND_MESSAGE")
+        private_e.get_group_id = lambda: ""
+        await self.plugin.expand_forward(private_e)
+        api.assert_not_awaited()
+        self.assertEqual(private_e.message_str, "说说看")
+
+        group_e = event(api, "a", group="default:GroupMessage:1078946366")
+        group_e.get_message_type = lambda: Obj(name="GROUP_MESSAGE")
+        group_e.get_group_id = lambda: "1078946366"
+        await self.plugin.expand_forward(group_e)
+        api.assert_awaited_once()
+        self.assertIn("群里可见", group_e.message_str)
+
+    async def test_skip_stickers_preserves_image_budget(self):
+        self.plugin.config["max_images"] = 2
+        s1 = {"type": "image", "data": {"url": "https://gchat.qpic.cn/s1", "sub_type": 1}}
+        s2 = {"type": "image", "data": {"url": "https://gchat.qpic.cn/s2", "summary": "[动画表情]"}}
+        p1 = {"type": "image", "data": {"url": "https://gchat.qpic.cn/p1", "sub_type": 0}}
+        p2 = {"type": "image", "data": {"url": "https://gchat.qpic.cn/p2"}}
+        e = event(AsyncMock(return_value=message(s1, s2, p1, p2)), "a")
+        await self.plugin.expand_forward(e)
+        self.assertEqual(
+            ["https://gchat.qpic.cn/p1", "https://gchat.qpic.cn/p2"],
+            [x.url for x in e.get_messages() if isinstance(x, Image)],
+        )
+        self.assertEqual(e.message_str.count("[表情包]"), 2)
+        self.assertIn("[图片1]", e.message_str)
+        self.assertIn("[图片2]", e.message_str)
+
+        self.plugin.config["skip_stickers"] = False
+        e2 = event(AsyncMock(return_value=message(s1, p1)), "a")
+        await self.plugin.expand_forward(e2)
+        self.assertEqual(
+            ["https://gchat.qpic.cn/s1", "https://gchat.qpic.cn/p1"],
+            [x.url for x in e2.get_messages() if isinstance(x, Image)],
+        )
+
+    async def test_media_placeholders_and_json_card(self):
+        card_payload = json.dumps({
+            "prompt": "[QQ小程序]哔哩哔哩",
+            "meta": {
+                "detail_1": {
+                    "title": "哔哩哔哩" + plugin.FOOTER,
+                    "desc": "战雷新版本评测",
+                    "qqdocurl": "https://b23.tv/demo123",
+                }
+            },
+        })
+        segs = (
+            {"type": "video", "data": {"file": "a.mp4"}},
+            {"type": "record", "data": {"file": "a.amr"}},
+            {"type": "file", "data": {"name": "攻略.pdf"}},
+            {"type": "mface", "data": {"summary": "[贴贴]"}},
+            {"type": "reply", "data": {"id": "999"}},
+            {"type": "json", "data": {"data": card_payload}},
+        )
+        e = event(AsyncMock(return_value=message(*segs)), "a")
+        await self.plugin.expand_forward(e)
+        for token in (
+            "[视频]", "[语音]", "[文件:攻略.pdf]", "[表情:贴贴]", "[引用]",
+            "[分享卡片:", "战雷新版本评测", "https://b23.tv/demo123",
+        ):
+            self.assertIn(token, e.message_str)
+        self.assertEqual(1, e.message_str.count(plugin.FOOTER))
+
     def test_schema(self):
-        config = json.loads((ROOT / "_conf_schema.json").read_text())
+        config = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
         for item in config.values():
-            self.assertLessEqual(item["slider"]["min"], item["default"])
-            self.assertLessEqual(item["default"], item["slider"]["max"])
+            if item["type"] == "bool":
+                self.assertIsInstance(item["default"], bool)
+            else:
+                self.assertLessEqual(item["slider"]["min"], item["default"])
+                self.assertLessEqual(item["default"], item["slider"]["max"])
 
 
 if __name__ == "__main__":

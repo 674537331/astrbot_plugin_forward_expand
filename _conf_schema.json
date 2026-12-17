@@ -1,4 +1,14 @@
 {
+  "group_only": {
+    "type": "bool",
+    "description": "仅展开群聊中的合并转发（避免与私聊防抖/引用插件重复解析）",
+    "default": false
+  },
+  "skip_stickers": {
+    "type": "bool",
+    "description": "跳过转发内的表情包图片，不计入追加图片上限",
+    "default": true
+  },
   "max_depth": {
     "type": "int",
     "description": "转发深度上限（最外层为 1）",
