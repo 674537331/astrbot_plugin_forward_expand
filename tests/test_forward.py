@@ -211,6 +211,57 @@ class TestForward(unittest.IsolatedAsyncioTestCase):
             await self.plugin.expand_forward(e)
         self.assertEqual(e.message_str, "说说看")
 
+    async def test_cache_refreshes_after_depth_change(self):
+        self.plugin.config["max_depth"] = 1
+        api = AsyncMock(side_effect=[
+            message(nested("b")), message(nested("b")), message(txt("内层正文")),
+        ])
+        first = event(api, "a")
+        await self.plugin.expand_forward(first)
+        self.assertIn("深度上限", first.message_str)
+        self.plugin.config["max_depth"] = 6
+        second = event(api, "a")
+        await self.plugin.expand_forward(second)
+        self.assertIn("内层正文", second.message_str)
+        self.assertEqual(api.await_count, 3)
+
+    async def test_cache_obeys_reduced_char_limit(self):
+        api = AsyncMock(return_value=message(txt("字" * 300)))
+        await self.plugin.expand_forward(event(api, "a"))
+        self.plugin.config["max_chars"] = 100
+        second = event(api, "a")
+        await self.plugin.expand_forward(second)
+        self.assertLessEqual(second.message_str.count("字"), 100)
+        self.assertIn("部分内容未能展开", second.message_str)
+
+    async def test_cache_uses_effective_limits_and_ttl(self):
+        api = AsyncMock(return_value=message(txt("内容")))
+        await self.plugin.expand_forward(event(api, "a"))
+        # Equivalent settings still hit the cache.
+        self.plugin.config.update(max_nodes="100", skip_stickers="true")
+        await self.plugin.expand_forward(event(api, "a"))
+        self.assertEqual(api.await_count, 1)
+        for name in ("max_nodes", "max_fetch", "request_timeout", "total_timeout",
+                     "max_images", "skip_stickers", "cache_ttl"):
+            with self.subTest(name=name):
+                before = api.await_count
+                self.plugin.config[name] = False if name == "skip_stickers" else 2
+                await self.plugin.expand_forward(event(api, "a"))
+                await self.plugin.expand_forward(event(api, "a"))
+                self.assertEqual(api.await_count, before + 1)
+
+    async def test_recursive_json_does_not_drop_surrounding_content(self):
+        card = {"type": "json", "data": {"data": "{}"}}
+        api = AsyncMock(return_value=message(
+            txt("前文"), card, txt("后文"), image("https://gchat.qpic.cn/a"),
+        ))
+        e = event(api, "a")
+        # Reproduce decoder failure independently of the Python recursion limit.
+        with patch.object(plugin.json, "loads", side_effect=RecursionError):
+            await self.plugin.expand_forward(e)
+        self.assertIn("前文[分享卡片]后文", e.message_str)
+        self.assertTrue(any(isinstance(c, Image) for c in e.get_messages()))
+
     async def test_shared_node_budget(self):
         self.plugin.config["max_nodes"] = 1
         api = AsyncMock(return_value=message(txt("正文")))
