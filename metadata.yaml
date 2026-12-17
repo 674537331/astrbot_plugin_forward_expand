@@ -20,7 +20,7 @@ desc: |-
 short_desc: 让模型能读到合并转发的聊天记录，而不是只看到 [转发消息]。
 version: "1.2.0"
 author: Coe
-repo: https://github.com/Siq5005/astrbot_plugin_forward_expand
+repo: https://github.com/674537331/astrbot_plugin_forward_expand
 support_platforms:
   - aiocqhttp
 astrbot_version: ">=4.16,<5"
